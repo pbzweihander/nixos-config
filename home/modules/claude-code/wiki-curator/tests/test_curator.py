@@ -710,6 +710,9 @@ class RunTests(RepoTest):
         self.duplicate_fixture()
         result = self.result()
         self.assertEqual(result["outcome"], "merged", result)
+        self.assertEqual(result["gates"]["check"]["exit_code"], 0)
+        self.assertEqual([c["args"] for c in self.calls("agent-wiki") if c["args"][0] == "check"],
+                         [["check", A, REF]])
         self.assertFalse((self.wiki / B).exists())
         self.assertIn("[[knowledge/a|cache notes]]", (self.wiki / REF).read_text())
         self.assertIn("12MiB", (self.wiki / A).read_text())
@@ -726,11 +729,20 @@ class RunTests(RepoTest):
         self.fixture = {
             "lint": {"snapshots": [{"path": source, "detail": "dated"}]},
             "moves": {source: destination},
-            "writes": {REF: page("See [[history/2020-01-01-state]].\n")},
             "justification": justification(dropped=[], redirects={source: destination}),
         }
         result = self.result()
+        self.assertEqual(result["outcome"], "rejected", result)
+        self.assertEqual(result["gates"]["scope"]["reason"], f"old link or symlink remains: {REF}")
+        self.assertNotIn("check", result["gates"])
+
+        (self.cache / "state.json").unlink()
+        self.fixture["writes"] = {REF: page("See [[history/2020-01-01-state]].\n")}
+        result = self.result()
         self.assertEqual(result["outcome"], "merged", result)
+        self.assertEqual(result["gates"]["check"]["exit_code"], 0)
+        self.assertEqual([c["args"] for c in self.calls("agent-wiki") if c["args"][0] == "check"],
+                         [["check", destination, REF]])
         self.assertFalse((self.wiki / source).exists())
         self.assertEqual((self.wiki / destination).read_text(), page("Measured `probe` uses 45s.\n"))
 
@@ -760,11 +772,48 @@ class RunTests(RepoTest):
         self.fixture["writes"].pop(REF)
         result = self.result()
         self.assertEqual(result["outcome"], "rejected", result)
+        self.assertEqual(result["gates"]["scope"]["reason"], f"old link or symlink remains: {REF}")
         self.assertFalse(self.calls("codex"))
         (self.cache / "state.json").unlink()
         self.fixture["writes"][REF] = page("See [[knowledge/a|cache notes]].\n")
         self.fixture["justification"]["redirects"] = {B: REF}
-        self.assertEqual(self.result()["outcome"], "rejected")
+        result = self.result()
+        self.assertEqual(result["outcome"], "rejected", result)
+        self.assertEqual(result["gates"]["scope"]["reason"], "redirects do not match the planned move/merge")
+        self.assertFalse(any(c["args"][0] == "check" for c in self.calls("agent-wiki")))
+
+    def test_duplicate_merge_with_new_broken_link_rejects_before_check(self):
+        self.duplicate_fixture()
+        self.fixture["writes"][A] += "[[knowledge/new-missing]]\n"
+        result = self.result()
+        self.assertEqual(result["outcome"], "rejected", result)
+        self.assertTrue(result["gates"]["scope"]["accept"])
+        self.assertEqual(result["gates"]["broken-links"]["links"],
+                         [{"page": A, "target": "pages/knowledge/new-missing.md"}])
+        self.assertFalse(any(c["args"][0] == "check" for c in self.calls("agent-wiki")))
+        self.assertFalse(self.calls("codex"))
+
+    def test_duplicate_deletion_without_changed_destination_rejects_before_check(self):
+        self.duplicate_fixture()
+        for deletes in ([B], [A, B]):
+            with self.subTest(deletes=deletes):
+                (self.cache / "state.json").unlink(missing_ok=True)
+                self.fixture.update(writes={}, deletes=deletes)
+                result = self.result()
+                self.assertEqual(result["outcome"], "rejected", result)
+                self.assertEqual(result["gates"]["scope"]["reason"], "planned deletion/move was not completed")
+                self.assertFalse(any(c["args"][0] == "check" for c in self.calls("agent-wiki")))
+
+    def test_check_skips_when_no_changed_pages_exist(self):
+        self.fixture.update(writes={}, deletes=[A])
+        # Current scope rules reject deletion without a changed redirect destination.
+        # Stub that gate to exercise the empty argument list guard directly.
+        with patch("wiki_curator.runner.check_scope"):
+            result = self.result()
+        self.assertFalse(any(c["args"][0] == "check" for c in self.calls("agent-wiki")))
+        self.assertEqual(result["gates"]["check"], {"accept": True, "skipped": True})
+        self.assertEqual(result["gates"]["broken-links"], {"accept": True, "links": []})
+        self.assertEqual(result["reason"], "preservation check failed")
 
     def test_ignored_outside_edit_and_review_mutations_reject(self):
         self.write(".gitignore", (self.wiki / ".gitignore").read_text() + "ignored.txt\n")

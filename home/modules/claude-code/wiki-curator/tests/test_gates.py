@@ -367,6 +367,9 @@ class BrokenLinkTests(RepoTest):
         result = self.result()
         self.assertEqual(result["outcome"], "merged", result)
         self.assertEqual(result["gates"]["broken-links"], {"accept": True, "links": []})
+        self.assertEqual(result["gates"]["check"]["exit_code"], 1)
+        self.assertEqual([c["args"] for c in self.calls("agent-wiki") if c["args"][0] == "check"],
+                         [["check", A]])
 
     def test_added_page_cannot_borrow_another_pages_missing_link(self):
         parent = git(self.wiki, "rev-parse", "HEAD").strip()

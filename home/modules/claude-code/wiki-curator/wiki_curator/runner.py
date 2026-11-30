@@ -360,21 +360,26 @@ def perform_task(wiki, worktree, timestamp, task, state, result):
             fail("broken-links", "new broken wiki links", links=broken)
             return
         checks["broken-links"] = {"accept": True, "links": []}
-        check_argv = ["agent-wiki", "check"]
-        if task.type == "missing-queries":
-            check_argv.append("--probe")
-        # Include deleted paths: the wiki CLI accepts them for deletion/link validation.
-        try:
-            check = command([*check_argv, *page_paths], worktree, env=env, check=False)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            fail("check", str(error))
-            return
-        valid_codes = (0,) if task.type == "missing-queries" else (0, 1)
-        checks["check"] = {"accept": check.returncode in valid_codes, "exit_code": check.returncode,
-                          "stdout": check.stdout, "stderr": check.stderr}
-        if check.returncode not in valid_codes:
-            result.update(outcome="rejected", reason="wiki validation failed")
-            return
+        # Scope and broken-link checks handle deletions. The wiki CLI validates
+        # existing pages and defaults to the entire wiki without path arguments.
+        existing_paths = [path for path in page_paths if (worktree / path).exists()]
+        if existing_paths:
+            check_argv = ["agent-wiki", "check"]
+            if task.type == "missing-queries":
+                check_argv.append("--probe")
+            try:
+                check = command([*check_argv, *existing_paths], worktree, env=env, check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                fail("check", str(error))
+                return
+            valid_codes = (0,) if task.type == "missing-queries" else (0, 1)
+            checks["check"] = {"accept": check.returncode in valid_codes, "exit_code": check.returncode,
+                              "stdout": check.stdout, "stderr": check.stderr}
+            if check.returncode not in valid_codes:
+                result.update(outcome="rejected", reason="wiki validation failed")
+                return
+        else:
+            checks["check"] = {"accept": True, "skipped": True}
         if snapshot(worktree) != after:
             fail("check", "page validation changed candidate files")
             return
