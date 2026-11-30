@@ -1,4 +1,4 @@
-{ pkgs, config, ... }:
+{ pkgs, ... }:
 {
   imports = [
     ../modules/sound.nix
@@ -17,10 +17,7 @@
         vlc
         vscode
         wl-clipboard
-
-        bubblewrap # needed by zed
       ]
-      ++ (with config.multiverse.instance.fast.tip; [ zed-editor ])
       ++ (if stdenv.hostPlatform.system == "aarch64-linux" then [ ] else [ spotify ]);
     sessionVariables.NIXOS_OZONE_WL = "1";
   };

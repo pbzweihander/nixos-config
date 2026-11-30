@@ -83,6 +83,7 @@ with inputs;
   };
 
   environment.systemPackages = with pkgs; [
+    bubblewrap
     direnv
     doggo
     eva
@@ -115,8 +116,8 @@ with inputs;
     enable = true;
     config.allowUnfree = true;
     pins = {
-      netbird = "0.77.0";
-      netbird-ui = "0.77.0";
+      netbird = "0.83.2";
+      netbird-ui = "0.83.2";
     };
   };
 }
