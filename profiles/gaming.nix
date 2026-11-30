@@ -40,7 +40,8 @@
         dotnetRuntimeDeps = old.dotnetRuntimeDeps ++ [ SDL2 ];
       }))
     ])
-    ++ (with config.multiverse.instance.fast.tip; [
+    ++ (with config.multiverse.instance.tip; [
+      amethyst-mod-manager-unfree
       protonplus
     ]);
 }
