@@ -103,6 +103,24 @@
     ];
   };
 
+  fileSystems."/mnt/external1/ai" = {
+    device = "/dev/disk/by-uuid/a3e40f47-9fd0-4ad0-9089-0f605453dd9a";
+    fsType = "btrfs";
+    options = [
+      "subvol=ai"
+      "noatime"
+    ];
+  };
+
+  fileSystems."/mnt/external1/vm" = {
+    device = "/dev/disk/by-uuid/a3e40f47-9fd0-4ad0-9089-0f605453dd9a";
+    fsType = "btrfs";
+    options = [
+      "subvol=vm"
+      "noatime"
+    ];
+  };
+
   fileSystems."/var/lib/libvirt/images" = {
     device = "/dev/disk/by-uuid/a3e40f47-9fd0-4ad0-9089-0f605453dd9a";
     fsType = "btrfs";
