@@ -41,7 +41,19 @@
       }))
     ])
     ++ (with config.multiverse.instance.tip; [
-      amethyst-mod-manager-unfree
+      (pkgs.symlinkJoin {
+        name = "amethyst-mod-manager-no-steam-overlay";
+        paths = [ amethyst-mod-manager-unfree ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          # Steam's injected overlay cannot load libGL in Nix launcher wrappers.
+          # Keep an explicit user opt-in available on both entry points.
+          for program in amethyst-mod-manager amethyst-mod-manager-cli; do
+            wrapProgram "$out/bin/$program" --set-default AMM_STEAM_OVERLAY 0
+          done
+        '';
+        inherit (amethyst-mod-manager-unfree) meta;
+      })
       protonplus
     ]);
 }
