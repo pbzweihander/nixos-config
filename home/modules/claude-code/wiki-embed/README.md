@@ -88,9 +88,16 @@ with no re-embedding when the tier changes. When the card has room at startup,
 the GPU models load first and begin indexing without waiting for the CPU model.
 The CPU model loads next and stays resident for fallback. Model constructors are
 serialized because Transformers temporarily changes torch's global default dtype;
-queries and indexing do not take that constructor lock. The GPU tier loads as soon as
-the card has ≥8 GB free, without waiting, and after yielding it waits for that to
-hold continuously for 60 seconds before taking the card back. Busy percent never
+queries and indexing do not take that constructor lock. Foreign KFD compute contexts cause immediate yield on the next poll. Self and
+descendant processes are excluded; unknown processes count as foreign. Loading
+requires both no foreign context and ≥8 GB free continuously for 60 seconds
+after any contention, including contention at startup. KFD unavailability falls back to VRAM/busy policy with outage/recovery
+logs. Status exposes foreign_compute_pids and transition logs include PID/comm.
+Unloading models does not destroy our process HIP context or interrupt in-flight
+GPU operations; this is not complete compute isolation. The first GPU load is
+immediate only when the card has ≥8 GB free and no foreign compute context has
+been seen. After yielding, both no foreign context and ≥8 GB free must hold
+continuously for 60 seconds before taking the card back. Busy percent never
 gates loading -- a game server or a compositor alone sits at 10-30 % with spikes,
 so any low bar would keep the tier from loading at all -- but it does decide when
 to let go. It yields immediately below

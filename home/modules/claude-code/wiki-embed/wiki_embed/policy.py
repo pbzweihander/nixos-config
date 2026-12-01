@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
+import logging
+import os
 
 
 @dataclass(frozen=True)
@@ -23,16 +25,64 @@ def read_gpu(root=Path("/sys/class/drm")):
     return max(readings, key=lambda pair: pair[0])[1] if readings else None
 
 
+class ComputeProbe:
+    def __init__(self, root=Path("/sys/class/kfd/kfd/proc"), proc=Path("/proc")):
+        self.root = root
+        self.proc = proc
+        self.warned = False
+
+    def _ours(self, pid):
+        own = os.getpid()
+        seen = set()
+        while pid > 0 and pid not in seen:
+            if pid == own:
+                return True
+            seen.add(pid)
+            try:
+                stat = (self.proc / str(pid) / "stat").read_bytes()
+                pid = int(stat.rsplit(b")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                return False
+        return False
+
+    def __call__(self):
+        try:
+            pids = [int(p.name) for p in self.root.iterdir() if p.name.isascii() and p.name.isdecimal() and int(p.name) > 0]
+        except OSError:
+            if not self.warned:
+                logging.getLogger(__name__).warning(
+                    "KFD process directory unavailable; using VRAM/busy policy")
+                self.warned = True
+            return {}
+        if self.warned:
+            logging.getLogger(__name__).info("KFD process directory available again")
+            self.warned = False
+        foreign = {}
+        for pid in pids:
+            if self._ours(pid):
+                continue
+            try:
+                (self.root / str(pid)).stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                foreign[pid] = "unknown"
+                continue
+            try:
+                comm = (self.proc / str(pid) / "comm").read_bytes().decode("utf-8", "replace").strip()
+            except OSError:
+                comm = "unknown"
+            foreign[pid] = comm
+        return foreign
+
+
 class TierPolicy:
     """Decide when the GPU tier may hold the card, and when it must let go.
 
-    Only VRAM decides whether the tier may load. Busy percent is a bad gate for
-    that: a DCS server idling, or a compositor on its own, keeps the card at 10-30 %
-    with spikes past any low bar, so a rule like "below 20 % for sixty consecutive
-    seconds" is never satisfied on a desktop and the tier would never load at all.
-    A 105 ms request interleaving with someone else's work is fine; taking VRAM they
-    need is not. Busy percent still decides when to *let go*, which is the half that
-    protects a game's frame time.
+    Loading requires enough VRAM and no foreign KFD compute context. Busy
+    percent is not a loading gate: graphics-only desktop clients can keep it high.
+    Foreign compute yields immediately; VRAM and sustained busy still protect
+    graphics clients. Reclaim requires sixty seconds without compute contention.
 
     Reclaiming is patient and the first load is not: waiting a minute at login only
     buys an initial index on the CPU, which takes eleven minutes instead of nine
@@ -45,10 +95,14 @@ class TierPolicy:
         self.busy_since = None
         self.calm_since = None
         self.started = started
+        self.reason = None
 
-    def step(self, now, reading, idle):
+    def step(self, now, reading, idle, foreign_compute=False):
+        if foreign_compute:
+            self.started = True
+            return self.reset("kfd")
         if self.disabled or reading is None:
-            return self.reset()
+            return self.reset("disabled" if self.disabled else "unavailable")
         if self.wants_gpu:
             self.calm_since = None
             if idle and reading.busy >= 50:
@@ -57,7 +111,7 @@ class TierPolicy:
             else:
                 self.busy_since = None
             if reading.free_gb < 6 or (self.busy_since is not None and now - self.busy_since >= 5):
-                return self.reset()
+                return self.reset("vram" if reading.free_gb < 6 else "busy")
         else:
             self.busy_since = None
             if reading.free_gb >= 8:
@@ -74,7 +128,8 @@ class TierPolicy:
                 self.calm_since = None
         return None
 
-    def reset(self):
+    def reset(self, reason="failure"):
+        self.reason = reason
         # Yielding counts as having started: the next load is a reclaim and waits.
         self.started = self.started or self.wants_gpu
         action = "unload" if self.wants_gpu else None

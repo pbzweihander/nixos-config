@@ -18,7 +18,7 @@ from wiki_embed.core import (CPU_MODEL, GPU_MODEL, Chunk, Entry, Page, Section, 
                              Thresholds, state_dir, cache_path, chunk_page, load_snapshot, read_catalog,
                              refresh_snapshot, retrieve, save_snapshot, section_for_line, similar, pairs, probe)
 from wiki_embed.daemon import Daemon, Server, Tier
-from wiki_embed.policy import Reading, TierPolicy, read_gpu
+from wiki_embed.policy import ComputeProbe, Reading, TierPolicy, read_gpu
 from wiki_embed.protocol import MAX_LINE, decode_request, encode_message
 
 
@@ -473,7 +473,7 @@ class StoreTests(unittest.TestCase):
         self.db.commit()
 
     def start_daemon(self, factory, no_gpu=False):
-        daemon = Daemon(self.root, factory=factory, poll=lambda: Reading(21.1, 25), no_gpu=no_gpu)
+        daemon = Daemon(self.root, factory=factory, poll=lambda: Reading(21.1, 25), no_gpu=no_gpu, compute_poll=lambda: {})
         daemon.start()
         self.addCleanup(daemon.stop)
         return daemon
@@ -895,6 +895,186 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "warming up"):
             daemon.handle({"op": "related", "prompt": "q", "n": 1})
         self.assertEqual(daemon.handle({"op": "status"})["chunks"], 0)
+
+
+
+
+class ComputeContentionTests(unittest.TestCase):
+    def test_yield_and_settle(self):
+        policy = TierPolicy()
+        reading = Reading(16, 0)
+        self.assertEqual(policy.step(0, reading, True), "load")
+        self.assertEqual(policy.step(2, reading, False, True), "unload")
+        self.assertIsNone(policy.step(200, reading, True, True))
+        self.assertIsNone(policy.step(202, reading, True))
+        self.assertIsNone(policy.step(261, reading, True))
+        self.assertEqual(policy.step(262, reading, True), "load")
+
+    def test_first_load_waits_for_foreign_only(self):
+        policy = TierPolicy()
+        self.assertIsNone(policy.step(0, Reading(16, 0), True, True))
+        self.assertIsNone(policy.step(2, Reading(16, 0), True))
+        self.assertIsNone(policy.step(61.99, Reading(16, 0), True))
+        self.assertEqual(policy.step(62, Reading(16, 0), True), "load")
+
+    def test_missing_directory_old_behavior_and_log_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = ComputeProbe(Path(tmp) / "missing")
+            with self.assertLogs("wiki_embed.policy", level="WARNING") as logs:
+                self.assertFalse(probe())
+                self.assertFalse(probe())
+            self.assertEqual(len(logs.output), 1)
+            self.assertEqual(TierPolicy().step(0, Reading(16, 0), True, probe()), "load")
+
+    def test_self_descendant_and_foreign(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "kfd"
+            proc = Path(tmp) / "proc"
+            root.mkdir()
+            proc.mkdir()
+            (root / str(os.getpid())).mkdir()
+            (root / "987654").mkdir()
+            (proc / "987654").mkdir()
+            (proc / "987654" / "stat").write_text(
+                f"987654 (child with ) name) S {os.getpid()} 0")
+            probe = ComputeProbe(root, proc)
+            self.assertFalse(probe())
+            (root / "987655").mkdir()
+            self.assertTrue(probe())
+
+    def test_flapping_and_memory(self):
+        p = TierPolicy()
+        r = Reading(16, 0)
+        p.step(0, r, True, True)
+        p.step(2, r, True)
+        p.step(40, r, True, True)
+        p.step(42, Reading(7.99, 0), True)
+        p.step(50, r, True)
+        self.assertIsNone(p.step(109.99, r, True))
+        self.assertEqual(p.step(110, r, True), "load")
+        self.assertIsNone(p.step(111, r, True))
+        self.assertEqual(p.step(112, Reading(5.99, 0), True), "unload")
+        self.assertEqual(p.reason, "vram")
+
+    def test_probe_recovery_and_permission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "kfd"
+            probe = ComputeProbe(root)
+            with self.assertLogs("wiki_embed.policy", level="INFO") as logs:
+                self.assertFalse(probe())
+                root.mkdir()
+                self.assertFalse(probe())
+                with patch.object(Path, "iterdir", side_effect=PermissionError):
+                    self.assertFalse(probe())
+                    self.assertFalse(probe())
+            self.assertEqual(len(logs.output), 3)
+
+    def test_process_tree_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, proc = Path(tmp) / "kfd", Path(tmp) / "proc"
+            root.mkdir()
+            proc.mkdir()
+            parents = {900001: os.getpid(), 900002: 900001,
+                       900003: 1, 900004: 900005, 900005: 900004}
+            for pid, parent in parents.items():
+                (root / str(pid)).mkdir()
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / "stat").write_bytes(
+                    f"{pid} (weird ) name".encode() + bytes([255]) + f") S {parent} 0".encode())
+            for name in ("0", "abc", "１２"):
+                (root / name).mkdir()
+            self.assertEqual(set(ComputeProbe(root, proc)()), {900003, 900004, 900005})
+            probe = ComputeProbe(root, proc)
+            def vanished(pid):
+                (root / str(pid)).rmdir()
+                return False
+            for pid in parents:
+                (proc / str(pid) / "stat").unlink()
+            with patch.object(probe, "_ours", side_effect=vanished):
+                self.assertFalse(probe())
+
+    def test_monitor_injected_contention(self):
+        daemon = Daemon("/unused", factory=FakeModel, compute_poll=lambda: {123: "compute"})
+        samples = iter([(0, {}), (2, {123: "compute"}), (4, {}), (63.99, {}), (64, {})])
+        actions = []
+        current = {}
+        def poll():
+            nonlocal current
+            current = next(samples)
+            return Reading(16, 0)
+        daemon.poll = poll
+        daemon.compute_poll = lambda: current[1]
+        daemon.stopped.wait = lambda timeout: daemon.stopped.set() if current[0] == 64 else None
+        with patch("wiki_embed.daemon.time.monotonic", side_effect=lambda: current[0] if current else 0):
+            with self.assertLogs("wiki-embed", level="INFO") as logs:
+                original = daemon.policy.step
+                def step(*args):
+                    result = original(*args)
+                    actions.append(result)
+                    return result
+                daemon.policy.step = step
+                daemon._monitor()
+        self.assertEqual(actions, ["load", "unload", None, None, "load"])
+        self.assertTrue(any("123" in line and "kfd" in line for line in logs.output))
+        self.assertTrue(any("KFD foreign compute changed: {} -> {123: 'compute'}" in line
+                            for line in logs.output))
+        self.assertTrue(any("KFD foreign compute changed: {123: 'compute'} -> {}" in line
+                            for line in logs.output))
+        self.assertEqual(daemon.handle({"op": "status"})["foreign_compute_pids"], [])
+
+    def test_permission_errors_remain_foreign(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, proc = Path(tmp) / "kfd", Path(tmp) / "proc"
+            root.mkdir()
+            (root / "123").mkdir()
+            probe = ComputeProbe(root, proc)
+            with patch.object(Path, "read_bytes", side_effect=PermissionError):
+                self.assertEqual(probe(), {123: "unknown"})
+            with patch.object(Path, "stat", side_effect=PermissionError):
+                self.assertEqual(probe(), {123: "unknown"})
+
+    def test_disabled_skips_probe(self):
+        calls = []
+        daemon = Daemon("/unused", no_gpu=True,
+                        compute_poll=lambda: calls.append("probe") or {})
+        daemon.stopped.wait = lambda timeout: daemon.stopped.set()
+        daemon._monitor()
+        self.assertEqual(calls, [])
+
+    def test_contention_during_load_does_not_publish(self):
+        entered, release = threading.Event(), threading.Event()
+        model = FakeModel("gpu")
+        def factory(tier):
+            entered.set()
+            release.wait(3)
+            return model
+        daemon = Daemon("/unused", factory=factory, compute_poll=lambda: {123: "compute"})
+        daemon.cpu = Tier("cpu", FakeModel("cpu"), example_snapshot())
+        daemon.gpu_wanted.set()
+        daemon.policy.wants_gpu = True
+        worker = threading.Thread(target=daemon._gpu_worker)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            daemon.poll = lambda: Reading(16, 0)
+            def end_poll(timeout):
+                raise InterruptedError
+            with patch.object(daemon.stopped, "wait", side_effect=end_poll):
+                with self.assertRaises(InterruptedError):
+                    daemon._monitor()
+            self.assertFalse(daemon.gpu_wanted.is_set())
+            self.assertIsNotNone(daemon.cpu)
+            self.assertEqual(daemon.handle({"op": "status"})["foreign_compute_pids"], [123])
+            release.set()
+            deadline = time.monotonic() + 2
+            while not model.closed and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(model.closed)
+            self.assertIsNone(daemon.gpu)
+        finally:
+            release.set()
+            daemon.stopped.set()
+            worker.join(3)
 
 
 if __name__ == "__main__":

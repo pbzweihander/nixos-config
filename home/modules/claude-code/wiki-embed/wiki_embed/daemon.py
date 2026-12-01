@@ -14,7 +14,7 @@ import time
 from .core import (CPU_MODEL, Snapshot, Thresholds, cache_path, load_snapshot,
                    read_catalog, refresh_snapshot, retrieve, save_snapshot, similar, pairs, probe)
 from .models import Models
-from .policy import TierPolicy, read_gpu
+from .policy import ComputeProbe, TierPolicy, read_gpu
 from .protocol import MAX_LINE, decode_request, encode_message
 
 LOG = logging.getLogger("wiki-embed")
@@ -31,10 +31,12 @@ class Tier:
 
 
 class Daemon:
-    def __init__(self, root, factory=Models, poll=read_gpu, no_gpu=False, thresholds=None):
+    def __init__(self, root, factory=Models, poll=read_gpu, no_gpu=False, thresholds=None, compute_poll=None):
         self.root = Path(root).resolve()
         self.factory = factory
         self.poll = poll
+        self.compute_poll = ComputeProbe() if compute_poll is None else compute_poll
+        self.foreign_compute = {}
         self.policy = TierPolicy(no_gpu)
         self.thresholds = thresholds or Thresholds.from_env()
         self.lock = threading.Condition()
@@ -99,24 +101,29 @@ class Daemon:
         while not self.stopped.is_set():
             try:
                 reading = None if self.policy.disabled else self.poll()
+                foreign = {} if self.policy.disabled else self.compute_poll()
                 now = time.monotonic()
                 with self.lock:
+                    if foreign != self.foreign_compute:
+                        LOG.info("KFD foreign compute changed: %r -> %r", self.foreign_compute, foreign)
+                    self.foreign_compute = foreign
                     self.reading = reading
                     idle = self.gpu_work == 0 and self.last_gpu_work < last_poll
                     failed = self.gpu_failed
                     self.gpu_failed = False
                 # Count only intervals without our own work as external GPU load.
                 if failed:
+                    LOG.info("Yielding GPU: reason=failure")
                     self.policy.reset()
                     self._withdraw_gpu()
-                action = self.policy.step(now, reading, idle)
+                action = self.policy.step(now, reading, idle, foreign)
                 if action == "load":
                     LOG.info("GPU memory policy permits loading")
                     with self.lock:
                         self.gpu_wanted.set()
                         self.lock.notify_all()
                 elif action == "unload":
-                    LOG.info("Yielding GPU to the display")
+                    LOG.info("Yielding GPU: reason=%s foreign=%r", self.policy.reason, foreign)
                     self._withdraw_gpu()
                 last_poll = now
             except Exception:
@@ -330,6 +337,7 @@ class Daemon:
                         "indexed_at": snapshot.indexed_at,
                         "vram_free_gb": reading.free_gb if reading else 0.0,
                         "gpu_busy": reading.busy if reading else 0.0,
+                        "foreign_compute_pids": sorted(self.foreign_compute),
                         "model": tier.model.name if tier else CPU_MODEL}
         for name in ("gpu", "cpu"):
             with self.lock:
