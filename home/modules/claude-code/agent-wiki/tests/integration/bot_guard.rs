@@ -16,11 +16,11 @@ use std::{
 const ANCHOR: &str = "agent-wiki witch-anchor:";
 const CLEANUP: &str = "agent-wiki witch-cleanup:";
 /// The full anchor, pinned so a wording change is a deliberate test change.
-const FULL_ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 지아에게 그대로 보인다. 아래 말투 카드대로 이 위치의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 지아가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
+const FULL_ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 사용자에게 그대로 보인다. 아래 말투 카드대로 이 봇의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 사용자가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
 const QUOTATION: &str = "원문 인용·비교·검증을 요청하면";
 const DECISION_COMPLETE: [&str; 3] = [
     "아래 말투 카드대로",
-    "최종 응답은 지아에게 그대로 보인다.",
+    "최종 응답은 사용자에게 그대로 보인다.",
     QUOTATION,
 ];
 const QUOTE_PROMPT: &str = "에디타의 리뷰 원문을 그대로 인용해서 내 기억과 비교·검증해 줘";

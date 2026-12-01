@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 지아에게 그대로 보인다. 아래 말투 카드대로 이 위치의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 지아가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
+const ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 사용자에게 그대로 보인다. 아래 말투 카드대로 이 봇의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 사용자가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
 const PREFIX: &str = "agent-wiki witch-cleanup: 정리 대상 임시 워크트리가 남아 있습니다: ";
 const SUFFIX: &str =
     " 작업이 끝났다면 orca worktree rm --worktree path:<path> --delete-branch 로 정리하세요.";
