@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답(핸드오프 카드 포함)은 지아에게 직접 표시됩니다. 에이전트 원문이나 영문 상태 로그를 그대로 붙여넣지 말고 이 위치의 한국어 페르소나로 보고하되, 고정 줄수 제한 없이 작업 복잡도와 판단에 필요한 정보에 맞춰 분량을 조절하세요. 결론을 먼저 제시하고 핵심 근거·발생 조건·영향·실행 상태·미확인 범위·다음 행동을 본문에 바로 담아 본문만 읽고도 의사결정할 수 있게 작성하세요(긴 로그와 전체 재현 자료는 ~/.local/state/agent-wiki/artifacts/ 파일로 두고 링크가 본문 설명을 대신하지 않게 할 것; 짧은 질의나 단순 완료 보고에는 빈 체크리스트를 붙이지 말 것). 단, 지아가 원문 인용·비교·검증을 명시적으로 요청한 경우에는 분량 제한 없이 요청된 원문을 출처와 함께 그대로 제시하세요.";
+const ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 지아에게 그대로 보인다. 아래 말투 카드대로 이 위치의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 지아가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
 const PREFIX: &str = "agent-wiki witch-cleanup: 정리 대상 임시 워크트리가 남아 있습니다: ";
 const SUFFIX: &str =
     " 작업이 끝났다면 orca worktree rm --worktree path:<path> --delete-branch 로 정리하세요.";
@@ -81,11 +81,24 @@ pub(crate) fn prompt(root: &Path, hook: &crate::hook_payload::Hook) -> Vec<Strin
     if prompt.trim().is_empty() {
         return vec![];
     }
+    let deadline = Instant::now() + WAIT_BUDGET;
     let mut messages = vec![];
     if anchor(prompt) {
-        messages.push(ANCHOR.to_owned());
+        let card_key = key.clone();
+        let card = bounded_until(deadline, move || {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            let path = home
+                .join(".orca/bots")
+                .join(card_key.strip_prefix("bot:")?)
+                .join("persona-card.md");
+            small_file(&path).map(|text| text.chars().take(800).collect::<String>())
+        });
+        messages.push(match card.filter(|s| !s.trim().is_empty()) {
+            Some(card) => format!("{ANCHOR}\n{card}"),
+            None => ANCHOR.to_owned(),
+        });
     }
-    if let Some(note) = cleanup(root, key, prompt, 1500) {
+    if let Some(note) = cleanup_until(root, key, prompt, 1500, deadline) {
         messages.push(note);
     }
     messages
@@ -96,6 +109,16 @@ pub(crate) fn session_start(root: &Path, cwd: Option<&str>, budget: usize) -> Op
 }
 
 fn cleanup(root: &Path, key: String, prompt: &str, budget: usize) -> Option<String> {
+    cleanup_until(root, key, prompt, budget, Instant::now() + WAIT_BUDGET)
+}
+
+fn cleanup_until(
+    root: &Path,
+    key: String,
+    prompt: &str,
+    budget: usize,
+    wait_deadline: Instant,
+) -> Option<String> {
     if budget < PREFIX.chars().count() + SUFFIX.chars().count() + 40 {
         return None;
     }
@@ -107,7 +130,7 @@ fn cleanup(root: &Path, key: String, prompt: &str, budget: usize) -> Option<Stri
         .any(|word| prompt.contains(word));
     let root = root.to_owned();
     let deadline = Instant::now() + SCAN_BUDGET;
-    bounded(move || {
+    bounded_until(wait_deadline, move || {
         let claim = claim(&root, &key, bypass).ok().flatten()?;
         let scan = scan(&workspaces, claim.cursor.as_deref(), deadline);
         // Best effort: a busy database loses only the cursor or the shorter retry.
@@ -129,8 +152,18 @@ fn cleanup(root: &Path, key: String, prompt: &str, budget: usize) -> Option<Stri
     })
 }
 
+#[cfg(test)]
 fn bounded(work: impl FnOnce() -> Option<String> + Send + 'static) -> Option<String> {
-    let started = Instant::now();
+    bounded_until(Instant::now() + WAIT_BUDGET, work)
+}
+
+fn bounded_until(
+    deadline: Instant,
+    work: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<String> {
+    if Instant::now() >= deadline {
+        return None;
+    }
     let (send, receive) = mpsc::channel();
     thread::Builder::new()
         .name("wiki-bot-guard".into())
@@ -141,7 +174,7 @@ fn bounded(work: impl FnOnce() -> Option<String> + Send + 'static) -> Option<Str
     // This also bounds slow filesystem calls, not only git subprocesses. The
     // worker has its own deadline and never waits on SQLite locks or git pipes.
     receive
-        .recv_timeout(WAIT_BUDGET.saturating_sub(started.elapsed()))
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .ok()
         .flatten()
 }
@@ -627,19 +660,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn anchor_sizes_reports_by_decision_needs_and_keeps_quotation_exception_on_one_line() {
+    fn anchor_keeps_persona_and_quotation_exception_on_one_line() {
         assert!(ANCHOR.starts_with("agent-wiki witch-anchor: "));
         assert!(!ANCHOR.contains('\n'));
         for fixed in ["2~4줄", "1~4줄", "2–4 concise", "2-4 concise"] {
             assert!(!ANCHOR.contains(fixed), "{fixed}");
         }
         for required in [
-            "고정 줄수 제한 없이 작업 복잡도와 판단에 필요한 정보에 맞춰 분량을 조절하세요",
-            "본문만 읽고도 의사결정할 수 있게",
-            "링크가 본문 설명을 대신하지 않게",
-            "짧은 질의나 단순 완료 보고에는 빈 체크리스트를 붙이지 말 것",
-            "원문 인용·비교·검증을 명시적으로 요청한 경우",
-            "요청된 원문을 출처와 함께 그대로 제시하세요.",
+            "아래 말투 카드대로",
+            "원문 인용·비교·검증을 요청하면",
+            "출처와 함께 그대로 보인다.",
         ] {
             assert!(ANCHOR.contains(required), "{required}");
         }

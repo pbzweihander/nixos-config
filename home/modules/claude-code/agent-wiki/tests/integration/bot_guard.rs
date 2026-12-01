@@ -16,11 +16,11 @@ use std::{
 const ANCHOR: &str = "agent-wiki witch-anchor:";
 const CLEANUP: &str = "agent-wiki witch-cleanup:";
 /// The full anchor, pinned so a wording change is a deliberate test change.
-const FULL_ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답(핸드오프 카드 포함)은 지아에게 직접 표시됩니다. 에이전트 원문이나 영문 상태 로그를 그대로 붙여넣지 말고 이 위치의 한국어 페르소나로 보고하되, 고정 줄수 제한 없이 작업 복잡도와 판단에 필요한 정보에 맞춰 분량을 조절하세요. 결론을 먼저 제시하고 핵심 근거·발생 조건·영향·실행 상태·미확인 범위·다음 행동을 본문에 바로 담아 본문만 읽고도 의사결정할 수 있게 작성하세요(긴 로그와 전체 재현 자료는 ~/.local/state/agent-wiki/artifacts/ 파일로 두고 링크가 본문 설명을 대신하지 않게 할 것; 짧은 질의나 단순 완료 보고에는 빈 체크리스트를 붙이지 말 것). 단, 지아가 원문 인용·비교·검증을 명시적으로 요청한 경우에는 분량 제한 없이 요청된 원문을 출처와 함께 그대로 제시하세요.";
-const QUOTATION: &str = "원문 인용·비교·검증을 명시적으로 요청한 경우";
+const FULL_ANCHOR: &str = "agent-wiki witch-anchor: 최종 응답은 지아에게 그대로 보인다. 아래 말투 카드대로 이 위치의 한국어 페르소나로 쓰고, 에이전트 원문이나 영문 상태 로그를 붙여넣지 않는다. 지아가 원문 인용·비교·검증을 요청하면 그 원문은 출처와 함께 그대로 보인다.";
+const QUOTATION: &str = "원문 인용·비교·검증을 요청하면";
 const DECISION_COMPLETE: [&str; 3] = [
-    "고정 줄수 제한 없이 작업 복잡도와 판단에 필요한 정보에 맞춰 분량을 조절하세요",
-    "본문만 읽고도 의사결정할 수 있게",
+    "아래 말투 카드대로",
+    "최종 응답은 지아에게 그대로 보인다.",
     QUOTATION,
 ];
 const QUOTE_PROMPT: &str = "에디타의 리뷰 원문을 그대로 인용해서 내 기억과 비교·검증해 줘";
@@ -1122,4 +1122,19 @@ fn bot_homes_get_the_quotation_exception_on_every_harness() {
         assert!(text.contains(FULL_ANCHOR), "{text}");
         assert!(text.contains(QUOTATION), "{text}");
     }
+}
+
+#[test]
+fn persona_card_from_bot_home_and_missing_card() {
+    let f = Fixture::new();
+    assert_eq!(f.prompt("검토").trim_end(), FULL_ANCHOR);
+    let card = "차분하게 설명합니다.".repeat(100);
+    fs::write(f.bot().parent().unwrap().join("persona-card.md"), &card).unwrap();
+    let expected = format!(
+        "{FULL_ANCHOR}\n{}",
+        card.chars().take(800).collect::<String>()
+    );
+    assert_eq!(f.prompt("검토").trim_end(), expected);
+    let agy = f.agy("PreInvocation", 1, 0, "검토");
+    assert!(agy.to_string().contains("차분하게"));
 }
