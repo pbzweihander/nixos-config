@@ -25,7 +25,7 @@
         User = "git";
       };
       rossmann = {
-        Hostname = "192.168.8.247"; # via tailscale
+        Hostname = "192.168.8.11"; # via tailscale
         User = "pbzweihander";
       };
     };
