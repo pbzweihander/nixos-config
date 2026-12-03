@@ -114,6 +114,10 @@ in
   networking = {
     hostName = hostname;
     firewall = {
+      interfaces.enp4s0.allowedTCPPorts = [
+        # ST
+        18082
+      ];
       allowedUDPPorts = [
         # DCS-BIOS
         5010
