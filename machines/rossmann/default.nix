@@ -29,6 +29,7 @@ let
 in
 {
   imports = [
+    ./devcoredump.nix
     ./hardware-configuration.nix
 
     nixos-hardware.nixosModules.common-cpu-amd
