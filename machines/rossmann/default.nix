@@ -118,6 +118,8 @@ in
       interfaces.enp4s0.allowedTCPPorts = [
         # ST
         18082
+        # NM
+        18084
       ];
       allowedUDPPorts = [
         # DCS-BIOS
