@@ -727,6 +727,38 @@ fn probe_reports_disabled_and_unavailable_dense_requests() {
 }
 
 #[test]
+fn probe_skips_remaining_dense_queries_after_timeout() {
+    let wiki = Wiki::new();
+    for (page, queries) in [("bar", "bar"), ("foo", "unmatchedmeaning, othermeaning")] {
+        fs::write(
+            wiki.0.join(format!("wiki/pages/knowledge/{page}.md")),
+            format!(
+                "---\ntitle: {page}\ncreated: 2026-09-29\nqueries: [{queries}]\n---\n검색 검증.\n"
+            ),
+        )
+        .unwrap();
+    }
+    // Keep the socket listening without replying. The first query passes via
+    // BM25, so the breaker must also see timeouts on successful probes.
+    let _listener = wiki.listener();
+    let mut command = wiki.command(&["check", "--probe", "knowledge/foo", "knowledge/bar"]);
+    command.env("CLAUDE_WIKI_SEMANTIC_TIMEOUT_MS", "100");
+    let output = run_output(command, "");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.matches("note: probe dense search timed out").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("dense: disabled").count(), 2, "{stderr}");
+    assert!(
+        stderr.contains("probe: 2 pages probed, 3 queries, 2 failures"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn search_uses_forty_candidates_and_preserves_large_bm25_fallbacks() {
     let wiki = Wiki::new();
     for i in 0..60 {

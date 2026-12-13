@@ -11,6 +11,7 @@ use std::{
 
 const DEFAULT_TIMEOUT_MS: u64 = 300;
 const PROBE_TIMEOUT_MS: u64 = 10_000;
+const TIMEOUT_PREFIX: &str = "timed out after ";
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -38,6 +39,10 @@ impl DenseStatus {
             Self::Ok => "ok",
             Self::Unavailable(_) => "unavailable",
         }
+    }
+
+    pub fn timed_out(&self) -> bool {
+        matches!(self, Self::Unavailable(reason) if reason.starts_with(TIMEOUT_PREFIX))
     }
 }
 
@@ -161,7 +166,7 @@ fn socket_path() -> Option<PathBuf> {
 }
 
 fn timeout_reason(timeout: Duration) -> String {
-    format!("timed out after {} ms", timeout.as_millis())
+    format!("{TIMEOUT_PREFIX}{} ms", timeout.as_millis())
 }
 
 fn io_reason(error: io::Error, timeout: Duration) -> String {
@@ -327,12 +332,9 @@ pub fn pairs(min: f64) -> Option<Vec<Pair>> {
     })
 }
 
-fn request_timeout() -> Duration {
-    timeout_from_setting(semantic_timeout_setting().as_deref(), DEFAULT_TIMEOUT_MS)
-}
-
-fn semantic_timeout_setting() -> Option<String> {
-    crate::compat::var("AGENT_WIKI_SEMANTIC_TIMEOUT_MS").ok()
+fn request_timeout(default_ms: u64) -> Duration {
+    let setting = crate::compat::var("AGENT_WIKI_SEMANTIC_TIMEOUT_MS").ok();
+    timeout_from_setting(setting.as_deref(), default_ms)
 }
 
 fn timeout_from_setting(setting: Option<&str>, default_ms: u64) -> Duration {
@@ -346,7 +348,7 @@ fn request(request: Request) -> Vec<Hit> {
     let Some(path) = socket_path() else {
         return vec![];
     };
-    request_at(path, request, request_timeout())
+    request_at(path, request, request_timeout(DEFAULT_TIMEOUT_MS))
 }
 
 pub fn related(prompt: &str) -> Vec<Hit> {
@@ -377,14 +379,10 @@ pub fn dense_with_status(query: &str, n: i64, mode: DenseMode) -> (Vec<Hit>, Den
     let Some(path) = socket_path() else {
         return (vec![], DenseStatus::Disabled);
     };
-    let timeout = if matches!(mode, DenseMode::Probe) {
-        let setting = semantic_timeout_setting();
-        if setting.as_deref() == Some("") {
-            return (vec![], DenseStatus::Disabled);
-        }
-        timeout_from_setting(setting.as_deref(), PROBE_TIMEOUT_MS)
+    let default_ms = if matches!(mode, DenseMode::Probe) {
+        PROBE_TIMEOUT_MS
     } else {
-        request_timeout()
+        DEFAULT_TIMEOUT_MS
     };
     match request_at_with_status(
         path,
@@ -392,7 +390,7 @@ pub fn dense_with_status(query: &str, n: i64, mode: DenseMode) -> (Vec<Hit>, Den
             query: query.to_owned(),
             n: n.clamp(1, 100),
         },
-        timeout,
+        request_timeout(default_ms),
     ) {
         Ok(hits) => (hits, DenseStatus::Ok),
         Err(reason) => (vec![], DenseStatus::Unavailable(reason)),
@@ -408,6 +406,22 @@ mod tests {
         os::unix::net::UnixListener,
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    #[test]
+    fn timeout_setting_uses_the_mode_default_unless_numeric() {
+        for (default, expected_ms) in [(DEFAULT_TIMEOUT_MS, 300), (PROBE_TIMEOUT_MS, 10_000)] {
+            for setting in [None, Some(""), Some("abc")] {
+                assert_eq!(
+                    timeout_from_setting(setting, default),
+                    Duration::from_millis(expected_ms)
+                );
+            }
+            assert_eq!(
+                timeout_from_setting(Some("500"), default),
+                Duration::from_millis(500)
+            );
+        }
+    }
 
     struct SocketDir(PathBuf);
 

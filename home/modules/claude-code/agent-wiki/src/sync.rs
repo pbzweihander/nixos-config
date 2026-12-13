@@ -388,6 +388,7 @@ struct Probe {
     pages: usize,
     queries: usize,
     failures: usize,
+    dense_timed_out: bool,
 }
 
 impl Probe {
@@ -398,14 +399,23 @@ impl Probe {
         self.pages += 1;
         for query in &page.queries {
             self.queries += 1;
+            let dense_mode = if self.dense_timed_out {
+                semantic::DenseMode::Disabled
+            } else {
+                semantic::DenseMode::Probe
+            };
             let (hits, dense_status) = search::ranked(
                 db,
                 &search::fts_query(std::slice::from_ref(query)),
                 query,
                 search::CANDIDATES,
                 &search::Filters::default(),
-                semantic::DenseMode::Probe,
+                dense_mode,
             )?;
+            if dense_status.timed_out() {
+                self.dense_timed_out = true;
+                eprintln!("note: probe dense search timed out; remaining queries use BM25 only");
+            }
             let found = hits.iter().enumerate().find(|(_, hit)| hit.row.path == rel);
             let fused_rank = found.map(|(i, _)| i + 1);
             let bm25_rank = found.and_then(|(_, hit)| hit.bm25_rank);
