@@ -404,7 +404,7 @@ impl Probe {
                 query,
                 search::CANDIDATES,
                 &search::Filters::default(),
-                false,
+                semantic::DenseMode::Probe,
             )?;
             let found = hits.iter().enumerate().find(|(_, hit)| hit.row.path == rel);
             let fused_rank = found.map(|(i, _)| i + 1);

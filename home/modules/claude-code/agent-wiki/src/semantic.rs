@@ -10,6 +10,7 @@ use std::{
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 300;
+const PROBE_TIMEOUT_MS: u64 = 10_000;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -22,6 +23,12 @@ pub enum DenseStatus {
     Disabled,
     Ok,
     Unavailable(String),
+}
+
+pub enum DenseMode {
+    Disabled,
+    Search,
+    Probe,
 }
 
 impl DenseStatus {
@@ -321,10 +328,17 @@ pub fn pairs(min: f64) -> Option<Vec<Pair>> {
 }
 
 fn request_timeout() -> Duration {
-    let timeout = crate::compat::var("AGENT_WIKI_SEMANTIC_TIMEOUT_MS")
-        .ok()
+    timeout_from_setting(semantic_timeout_setting().as_deref(), DEFAULT_TIMEOUT_MS)
+}
+
+fn semantic_timeout_setting() -> Option<String> {
+    crate::compat::var("AGENT_WIKI_SEMANTIC_TIMEOUT_MS").ok()
+}
+
+fn timeout_from_setting(setting: Option<&str>, default_ms: u64) -> Duration {
+    let timeout = setting
         .and_then(|value| value.parse().ok())
-        .unwrap_or(DEFAULT_TIMEOUT_MS);
+        .unwrap_or(default_ms);
     Duration::from_millis(timeout)
 }
 
@@ -356,12 +370,21 @@ pub fn related_with_timeout(prompt: &str, timeout: Duration) -> Vec<Hit> {
     )
 }
 
-pub fn dense_with_status(query: &str, n: i64) -> (Vec<Hit>, DenseStatus) {
-    if n == 0 {
+pub fn dense_with_status(query: &str, n: i64, mode: DenseMode) -> (Vec<Hit>, DenseStatus) {
+    if n == 0 || matches!(mode, DenseMode::Disabled) {
         return (vec![], DenseStatus::Disabled);
     }
     let Some(path) = socket_path() else {
         return (vec![], DenseStatus::Disabled);
+    };
+    let timeout = if matches!(mode, DenseMode::Probe) {
+        let setting = semantic_timeout_setting();
+        if setting.as_deref() == Some("") {
+            return (vec![], DenseStatus::Disabled);
+        }
+        timeout_from_setting(setting.as_deref(), PROBE_TIMEOUT_MS)
+    } else {
+        request_timeout()
     };
     match request_at_with_status(
         path,
@@ -369,7 +392,7 @@ pub fn dense_with_status(query: &str, n: i64) -> (Vec<Hit>, DenseStatus) {
             query: query.to_owned(),
             n: n.clamp(1, 100),
         },
-        request_timeout(),
+        timeout,
     ) {
         Ok(hits) => (hits, DenseStatus::Ok),
         Err(reason) => (vec![], DenseStatus::Unavailable(reason)),

@@ -1,5 +1,5 @@
 use crate::index::{COLUMNS, JOIN, Row};
-use crate::semantic::DenseStatus;
+use crate::semantic::{DenseMode, DenseStatus};
 use anyhow::{Result, bail};
 use chrono::{Local, TimeZone};
 use clap::Args;
@@ -367,7 +367,7 @@ pub fn ranked(
     terms: &str,
     n: i64,
     filters: &Filters,
-    no_semantic: bool,
+    dense_mode: DenseMode,
 ) -> Result<(Vec<SearchHit>, DenseStatus)> {
     if n == 0 {
         return Ok((vec![], DenseStatus::Disabled));
@@ -379,11 +379,7 @@ pub fn ranked(
         if n < 0 { n } else { n.max(CANDIDATES) },
         filters,
     )?;
-    let (dense, status) = if no_semantic {
-        (vec![], DenseStatus::Disabled)
-    } else {
-        crate::semantic::dense_with_status(terms, CANDIDATES)
-    };
+    let (dense, status) = crate::semantic::dense_with_status(terms, CANDIDATES, dense_mode);
     if !dense.is_empty() {
         rows.truncate(CANDIDATES as usize);
     }
@@ -409,7 +405,12 @@ pub fn search(
     if query.is_empty() {
         bail!("no search terms");
     }
-    let (rows, dense) = ranked(db, &query, &terms.join(" "), n, filters, no_semantic)?;
+    let dense_mode = if no_semantic {
+        DenseMode::Disabled
+    } else {
+        DenseMode::Search
+    };
+    let (rows, dense) = ranked(db, &query, &terms.join(" "), n, filters, dense_mode)?;
     render(
         root,
         db,
@@ -700,7 +701,14 @@ mod tests {
             ("Error E123", Some("[Error E123]")),
         ] {
             let query = fts_query(&[term.into()]);
-            let (rows, dense) = ranked(&wiki.index, &query, term, 1, &Filters::default(), true)?;
+            let (rows, dense) = ranked(
+                &wiki.index,
+                &query,
+                term,
+                1,
+                &Filters::default(),
+                DenseMode::Disabled,
+            )?;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].row.summary, "복구에는 스냅샷이 필요하다");
             let mut out = vec![];
@@ -810,7 +818,7 @@ mod tests {
             };
             for no_semantic in [false, true] {
                 let (rows, dense) = if no_semantic {
-                    ranked(&wiki.index, &query, term, 1, &filters, true)?
+                    ranked(&wiki.index, &query, term, 1, &filters, DenseMode::Disabled)?
                 } else {
                     (
                         fuse(
