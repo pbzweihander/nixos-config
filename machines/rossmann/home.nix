@@ -27,7 +27,7 @@
   programs.fish.functions = {
     orca-ide-stop = ''
       echo "Warning: this kills every Orca terminal and agent session. Run from an external terminal."
-      set -l patterns 'app-orca\x2dide@*.service' 'app-orca\x2dide-*.scope' orca-serve.service \
+      set -l patterns 'app-orca\x2dide@*.service' 'app-orca\x2dide-*.scope' 'orca-serve*.service' \
           'orca-daemon-*.scope' 'orca-terminal-host-*.scope' 'orca_pty_*.scope' 'orca_provider_*.scope' 'orca_ptys_*.slice'
       set -l listing (command systemctl --user list-units --all --plain --no-legend $patterns); or return $status
       set -l units (string match -r '^\S+' $listing)
@@ -49,7 +49,7 @@
       end
       command systemctl --user reset-failed orca-serve.service 2>/dev/null
       command systemd-run --user --unit=orca-serve --property=Type=exec \
-          --unsetenv=ORCA_CLI_COMMAND "$HOME/.nix-profile/bin/orca-ide" serve; or return $status
+          "$HOME/.nix-profile/bin/orca-ide" serve; or return $status
       echo "Follow logs: journalctl --user -u orca-serve -f"
     '';
   };
