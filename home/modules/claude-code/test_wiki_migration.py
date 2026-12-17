@@ -42,8 +42,8 @@ class MigrationTests(unittest.TestCase):
 
         def group(binary, args, timeout, matcher):
             return {"matcher": matcher, "hooks": [
-                {"type": "command", "command": f"{binary} {args}", "timeout": timeout}
-                for args in commands
+                {"type": "command", "command": f"{binary} {arg}", "timeout": timeout}
+                for arg in args
             ]}
 
         foreign = [{"type": "command", "command": command} for command in (
