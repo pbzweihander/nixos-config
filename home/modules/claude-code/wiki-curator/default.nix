@@ -1,23 +1,13 @@
+{ config, ... }:
 {
-  config,
-  lib,
-  pkgs,
-  ...
-}:
-let
-  wiki-curator = pkgs.callPackage ./package.nix { };
-in
-{
-  home.packages = [ wiki-curator ];
-
   systemd.user = {
     services.wiki-curator = {
       Unit.Description = "Curate agent-wiki with preservation and Codex gates";
       Service = {
         Type = "oneshot";
-        ExecStart = "${lib.getExe wiki-curator} run";
+        ExecStart = "${config.home.homeDirectory}/.local/state/nix/profiles/agent-wiki/bin/wiki-curator run";
         Environment = [
-          "PATH=%h/.local/bin:${config.home.profileDirectory}/bin:/run/current-system/sw/bin"
+          "PATH=%h/.local/state/nix/profiles/agent-wiki/bin:%h/.local/bin:${config.home.profileDirectory}/bin:/run/current-system/sw/bin"
           "XDG_CACHE_HOME=${config.xdg.cacheHome}"
         ];
         Nice = 10;

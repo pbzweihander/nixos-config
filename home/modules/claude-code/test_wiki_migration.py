@@ -13,24 +13,25 @@ spec.loader.exec_module(migration)
 
 
 class MigrationTests(unittest.TestCase):
-    def test_recap_uses_new_settings_and_legacy_paths(self):
-        with tempfile.TemporaryDirectory() as home:
-            base = Path(home)
-            data = base / "data"
-            old, new = data / "claude-wiki", data / "agent-wiki"
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_WIKI_", "CLAUDE_WIKI_"))}
-            env.update(HOME=home, XDG_DATA_HOME=str(data), XDG_CACHE_HOME=str(base / "cache"))
-            def check(expected, extra=None):
-                result = subprocess.run(["fish", "--no-config", str(ROOT / "wiki-recap/wiki-recap.fish"), "--update"],
-                                        env={**env, **(extra or {})}, capture_output=True, text=True, check=True)
-                self.assertIn(f"no wiki at {expected}", result.stderr)
-            check(new)
-            old.mkdir(parents=True)
-            check(old)
-            new.mkdir()
-            check(new)
-            check("/legacy", {"CLAUDE_WIKI_DIR": "/legacy"})
-            check("/primary", {"CLAUDE_WIKI_DIR": "/legacy", "AGENT_WIKI_DIR": "/primary"})
+    def test_profile_hooks_replace_only_owned_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            static, hooks = root / "static", root / "hooks"
+            static.write_text("{}")
+            owned = {"type": "command", "command": "agent-wiki context --hook"}
+            foreign = {"type": "command", "command": "echo agent-wiki context --hook"}
+            hooks.write_text(json.dumps({"SessionStart": [{"hooks": [owned]}]}))
+            def merge(settings):
+                return json.loads(subprocess.check_output([
+                    "jq", "--slurpfile", "static", str(static), "--slurpfile", "wikiHooks",
+                    str(hooks), "--arg", "wikiBin", "/profile path/bin/agent-wiki",
+                    "-f", str(ROOT / "merge-settings.jq")], input=json.dumps(settings), text=True))
+            result = merge({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}})
+            self.assertEqual(merge(result), result)
+            groups = result["hooks"]["SessionStart"]
+            self.assertEqual(groups[0]["hooks"], [foreign])
+            self.assertEqual(groups[1]["hooks"][0]["command"], "'/profile path/bin/agent-wiki' context --hook")
+            self.assertEqual(len(groups), 2)
 
     def test_old_only_already_migrated_and_conflicting_directories(self):
         for location in (".local/share", ".local/state", ".cache", "runtime"):

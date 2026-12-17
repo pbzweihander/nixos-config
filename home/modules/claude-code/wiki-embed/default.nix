@@ -3,18 +3,8 @@
 # ROCm build of torch, some 15 GB of closure, and it is only useful on a machine with
 # a GPU the daemon may borrow. Where it is absent the prompt hook simply suggests
 # nothing, which is the intended behaviour rather than a degraded one.
+{ config, ... }:
 {
-  config,
-  lib,
-  pkgs,
-  ...
-}:
-let
-  wiki-embed = pkgs.callPackage ./package.nix { };
-in
-{
-  home.packages = [ wiki-embed ];
-
   systemd.user.services.wiki-embed = {
     Unit = {
       Description = "Resident semantic retrieval for agent-wiki";
@@ -22,7 +12,7 @@ in
       After = [ "default.target" ];
     };
     Service = {
-      ExecStart = lib.getExe wiki-embed;
+      ExecStart = "${config.home.homeDirectory}/.local/state/nix/profiles/agent-wiki/bin/wiki-embed";
       Environment = [
         "HF_HUB_OFFLINE=1"
         "HF_HOME=${config.xdg.cacheHome}/huggingface"

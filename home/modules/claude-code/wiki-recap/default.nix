@@ -14,7 +14,7 @@
       };
       Service = {
         Type = "oneshot";
-        ExecStart = "${config.home.profileDirectory}/bin/wiki-recap --update";
+        ExecStart = "${config.home.homeDirectory}/.local/state/nix/profiles/agent-wiki/bin/wiki-recap --update";
         # Right after resume the network may not be up yet.
         Restart = "on-failure";
         RestartSec = "15min";
@@ -33,5 +33,5 @@
     };
   };
 
-  programs.fish.functions.fish_greeting = "wiki-recap --brief";
+  programs.fish.functions.fish_greeting = "${config.home.homeDirectory}/.local/state/nix/profiles/agent-wiki/bin/wiki-recap --brief";
 }

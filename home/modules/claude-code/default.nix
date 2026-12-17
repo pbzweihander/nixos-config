@@ -6,82 +6,17 @@
   ...
 }:
 let
-  agent-wiki = pkgs.rustPlatform.buildRustPackage {
-    pname = "agent-wiki";
-    version = "0.1.0";
-    src = ./agent-wiki;
-    cargoLock.lockFile = ./agent-wiki/Cargo.lock;
-    nativeBuildInputs = [ pkgs.makeWrapper ];
-    nativeCheckInputs = [
-      pkgs.clippy
-      pkgs.rustfmt
-      pkgs.util-linux
-      pkgs.jq
-    ];
-    preCheck = ''
-      cargo fmt --check
-      cargo clippy --offline --all-targets -- -D warnings
-      PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=${./.} ${lib.getExe pkgs.python3} -m unittest \
-        test_wiki_migration.MigrationTests.test_claude_settings_replace_exact_legacy_commands_only \
-        test_wiki_migration.MigrationTests.test_claude_explicit_hooks_replace_previous_agent_commands
-    '';
-    # Legacy defaults preserve explicit settings under either environment name.
-    postInstall = ''
-      wrapProgram $out/bin/agent-wiki \
-        --suffix PATH : ${
-          lib.makeBinPath [
-            pkgs.git
-            pkgs.util-linux
-          ]
-        } \
-        --run ${lib.escapeShellArg ''
-          if [ -z "''${AGENT_WIKI_CODEX_SESSIONS_DIRS+x}''${CLAUDE_WIKI_CODEX_SESSIONS_DIRS+x}" ]; then
-            export AGENT_WIKI_CODEX_SESSIONS_DIRS="''${CODEX_HOME:+$CODEX_HOME/sessions:}${homeDir}/.codex/sessions"
-          fi
-          if [ -z "''${AGENT_WIKI_SESSIONS_DIRS+x}''${CLAUDE_WIKI_SESSIONS_DIRS+x}" ]; then
-            export AGENT_WIKI_SESSIONS_DIRS="''${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/projects:}${
-              lib.concatMapStringsSep ":" (dir: "${homeDir}/${dir}/projects") configDirs
-            }"
-          fi
-        ''}
-      ln -s agent-wiki $out/bin/claude-wiki
-    '';
-    doInstallCheck = true;
-    nativeInstallCheckInputs = [
-      pkgs.git
-      pkgs.sqlite
-    ];
-    installCheckPhase = ''
-      runHook preInstallCheck
-      bash smoke-test.sh $out/bin/agent-wiki
-      test "$(readlink $out/bin/claude-wiki)" = agent-wiki
-      sed 's/AGENT_WIKI_/CLAUDE_WIKI_/g' smoke-test.sh > smoke-test-legacy.sh
-      bash smoke-test-legacy.sh $out/bin/claude-wiki
-      runHook postInstallCheck
-    '';
-  };
-
-  # Runs without the user's fish config: the terminal greeting calls it on every new shell.
-  wiki-recap =
-    pkgs.runCommand "wiki-recap"
-      {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-      }
-      ''
-        install -Dm644 ${./wiki-recap/wiki-recap.fish} $out/libexec/wiki-recap.fish
-        ${lib.getExe pkgs.fish} --no-config --no-execute $out/libexec/wiki-recap.fish
-        makeWrapper ${lib.getExe pkgs.fish} $out/bin/wiki-recap \
-          --add-flags "--no-config $out/libexec/wiki-recap.fish" \
-          --suffix PATH : ${
-            lib.makeBinPath [
-              agent-wiki
-              pkgs.coreutils
-              pkgs.git
-              pkgs.util-linux
-            ]
-          }
-      '';
-
+  profile = "${homeDir}/.local/state/nix/profiles/agent-wiki";
+  resources = "${profile}/share/agent-wiki";
+  skill = config.lib.file.mkOutOfStoreSymlink "${resources}/skills/agent-wiki";
+  rules = config.lib.file.mkOutOfStoreSymlink "${resources}/rules/agent-wiki.md";
+  required = [
+    "bin/agent-wiki"
+    "bin/claude-wiki"
+    "bin/wiki-recap"
+  ]
+  ++ lib.optional (config.systemd.user.services ? wiki-embed) "bin/wiki-embed"
+  ++ lib.optional (config.systemd.user.services ? wiki-curator) "bin/wiki-curator";
   # Claude Code skips the idle notification when the user typed anything since the
   # turn ended, so a short wait stays quiet while they are at the terminal.
   idleNotifThresholdMs = 10000;
@@ -93,23 +28,31 @@ let
   # Manage the default CLI homes; Orca manages additional accounts.
   configDirs = [ ".claude" ];
   codexConfigDirs = [ ".codex" ];
-  codexHookPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
-  antigravityHookMerge =
-    pkgs.runCommand "agent-wiki-antigravity-hooks" { nativeBuildInputs = [ pkgs.python3 ]; }
+  settingsMerge =
+    pkgs.runCommand "checked-claude-settings.jq"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.jq
+        ];
+      }
       ''
-        cp ${./antigravity-hooks}/*.py .
-        python3 -m unittest discover -v
-        install -Dm644 merge.py $out/libexec/merge.py
+        cp ${./merge-settings.jq} merge-settings.jq
+        cp ${./migrate-wiki.py} migrate-wiki.py
+        cp ${./test_wiki_migration.py} test_wiki_migration.py
+        python3 -m unittest test_wiki_migration
+        cp merge-settings.jq "$out"
       '';
+  codexHookPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
   # Linked into ~/.claude only.
   claudeFiles = {
     # User-level rules rather than CLAUDE.md, which stays editable (/memory).
-    "rules/agent-wiki.md" = ./rules/agent-wiki.md;
+    "rules/agent-wiki.md" = rules;
     "rules/nix.md" = ./rules/nix.md;
     "rules/rust.md" = ./rules/rust.md;
     # One directory only: a second name for the same skill would list it twice; its
     # description keeps "claude-wiki" as a trigger phrase.
-    "skills/agent-wiki" = ./skills/agent-wiki;
+    "skills/agent-wiki" = skill;
     # Not installed for now: implementation is delegated to Codex workers through Orca
     # instead. The source stays in ./skills/codex-implement; uncomment to bring it back.
     # "skills/codex-implement" = ./skills/codex-implement;
@@ -151,142 +94,43 @@ let
       # rules/nix.md has every session lint the Nix code it changes
       "Bash(statix check *)"
     ];
-    # Keep the command string stable: array entries are unioned on merge, so a
-    # changed command would be added next to the old one instead of replacing it.
-    # Register replaced exact commands in merge-settings.jq before changing them.
-    hooks = {
-      SessionEnd = [
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki record";
-              timeout = 5;
-            }
-          ];
-        }
-      ];
-      SessionStart = [
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki context --hook";
-            }
-          ];
-        }
-      ];
-      # Keep the command string stable: array entries are unioned on merge, so a
-      # changed command would be added next to the old one instead of replacing it.
-      UserPromptSubmit = [
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki remind --hook";
-            }
-          ];
-        }
-      ];
-      # Event reminders share the interval counter; keep these command strings
-      # stable because activation unions hook entries. Event processing fails open.
-      PostToolUse = [
-        {
-          matcher = "Bash";
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki remind --event";
-              timeout = 2;
-            }
-          ];
-        }
-        {
-          matcher = "Bash";
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki recall --hook";
-              timeout = 5;
-            }
-          ];
-        }
-      ];
-      PreCompact = [
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki remind --event";
-              timeout = 2;
-            }
-          ];
-        }
-      ];
-      # A failure's exact error text and a skill's tag identify useful knowledge;
-      # ordinary calls and successful output mostly identify the topic already in hand.
-      # Keep the command string stable: array entries are unioned on merge, so a
-      # changed command would be added next to the old one instead of replacing it.
-      PreToolUse = [
-        {
-          matcher = "Skill";
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki recall --hook";
-              timeout = 5;
-            }
-          ];
-        }
-      ];
-      PostToolUseFailure = [
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki recall --hook";
-              timeout = 5;
-            }
-          ];
-        }
-        # A separate entry preserves the existing recall entry during array union.
-        {
-          hooks = [
-            {
-              type = "command";
-              command = "agent-wiki remind --event";
-              timeout = 2;
-            }
-          ];
-        }
-      ];
-    };
+
   };
 in
 {
   home = {
-    packages = [
-      agent-wiki
-      wiki-recap
-    ];
-
+    sessionPath = [ "${profile}/bin" ];
     file =
       lib.mapAttrs' (path: source: lib.nameValuePair ".claude/${path}" { inherit source; }) claudeFiles
       // {
-        ".agents/skills/agent-wiki".source = ./skills/agent-wiki;
-        ".gemini/config/skills/agent-wiki".source = ./skills/agent-wiki;
+        ".agents/skills/agent-wiki".source = skill;
+        ".gemini/config/skills/agent-wiki".source = skill;
       };
 
     activation = {
+      agentWikiProfile = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+        for file in ${lib.escapeShellArgs required}; do
+          if [ ! -x "${profile}/$file" ]; then
+            echo "Install the agent-wiki profile first: missing ${profile}/$file" >&2
+            exit 1
+          fi
+        done
+        for file in skills/agent-wiki/SKILL.md rules/agent-wiki.md claude-hooks.json codex-hooks/merge.py antigravity-hooks/merge.py; do
+          if [ ! -r "${resources}/$file" ]; then
+            echo "Incomplete agent-wiki profile: missing $file" >&2
+            exit 1
+          fi
+        done
+      '';
       # Antigravity owns this mutable file. Replace only our named hook entry.
       antigravityWikiHooks = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-        run ${lib.getExe pkgs.python3} ${antigravityHookMerge}/libexec/merge.py \
-          --wiki ${lib.getExe' agent-wiki "agent-wiki"} \
+        run ${lib.getExe pkgs.python3} "${resources}/antigravity-hooks/merge.py" \
+          --wiki "${profile}/bin/agent-wiki" \
           ${lib.escapeShellArg "${homeDir}/.gemini/config/hooks.json"}
       '';
 
       # Old symlinks keep in-flight sessions and curator git worktrees usable.
-      # New service packages restart normally on Home Manager activation.
+      # Profile upgrades alone do not restart services.
       agentWikiMigration = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
         run ${lib.getExe pkgs.python3} ${./migrate-wiki.py} --mv ${lib.getExe' pkgs.coreutils "mv"} \
           ${lib.escapeShellArg config.xdg.dataHome} \
@@ -317,7 +161,7 @@ in
           if ${lib.getExe pkgs.jq} -s 'if length == 0 then {} elif length == 1 and (.[0] | type) == "object" then .[0] else error("expected one settings object") end' "$input" |
             ${lib.getExe pkgs.jq} --slurpfile static ${
               (pkgs.formats.json { }).generate "claude-code-settings.json" settings
-            } -f ${./merge-settings.jq} > "$tmp" &&
+            } --slurpfile wikiHooks "${resources}/claude-hooks.json" --arg wikiBin "${profile}/bin/agent-wiki" -f ${settingsMerge} > "$tmp" &&
             [ -s "$tmp" ] && ${lib.getExe pkgs.jq} -e 'type == "object"' "$tmp" > /dev/null &&
             [ ! -L "$settings" ] && { [ "$input" != /dev/null ] || [ ! -e "$settings" ]; } && [ "$before" = "$(sha256sum "$input")" ]; then
             chmod 600 "$tmp"
@@ -358,10 +202,10 @@ in
         done
         # Orca and Codex own these mutable files. Merge only marked wiki hooks and
         # their trust state; preserve foreign array positions and AGENTS.md content.
-        run ${lib.getExe codexHookPython} ${./codex-hooks/merge.py} \
+        run ${lib.getExe codexHookPython} "${resources}/codex-hooks/merge.py" \
           --codex ${lib.getExe multiverse.instance.tip.codex} \
-          --wiki ${lib.getExe' agent-wiki "agent-wiki"} \
-          --rules ${./rules/agent-wiki.md} \
+          --wiki "${profile}/bin/agent-wiki" \
+          --rules "${resources}/rules/agent-wiki.md" \
           ${lib.escapeShellArgs (map (dir: "${homeDir}/${dir}") codexConfigDirs)}
       '';
     };

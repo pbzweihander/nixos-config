@@ -4,7 +4,10 @@ def legacy_wiki_hook:
   .type == "command" and
   (.command as $command | ["claude-wiki context", "claude-wiki remind",
     "claude-wiki remind --event", "claude-wiki recall", "claude-wiki record",
-    "agent-wiki context", "agent-wiki remind", "agent-wiki recall"] | index($command) != null);
+    "agent-wiki context", "agent-wiki remind", "agent-wiki recall"] + (if $ARGS.named.wikiBin then
+      ["agent-wiki record", "agent-wiki context --hook", "agent-wiki remind --hook",
+       "agent-wiki recall --hook", "agent-wiki remind --event"] else [] end)
+    | index($command) != null);
 
 def remove_legacy_hooks:
   if (.hooks | type) == "object" then
@@ -21,4 +24,8 @@ def merge($b):
     reduce $b[] as $x (.; if index([$x]) then . else . + [$x] end)
   else $b end;
 
-remove_legacy_hooks | merge($static[0])
+($static[0] | if $ARGS.named.wikiBin then
+  .hooks = ($ARGS.named.wikiHooks[0] | map_values(map(.hooks |= map(
+    .command |= sub("^agent-wiki "; (($ARGS.named.wikiBin | @sh) + " "))))))
+else . end) as $desired
+| remove_legacy_hooks | merge($desired)
