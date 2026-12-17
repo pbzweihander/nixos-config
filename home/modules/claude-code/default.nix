@@ -8,8 +8,8 @@
 let
   profile = "${homeDir}/.local/state/nix/profiles/agent-wiki";
   resources = "${profile}/share/agent-wiki";
-  skill = config.lib.file.mkOutOfStoreSymlink "${resources}/skills/agent-wiki";
-  rules = config.lib.file.mkOutOfStoreSymlink "${resources}/rules/agent-wiki.md";
+  services = config.systemd.user.services;
+  needsProfile = services ? wiki-embed || services ? wiki-curator || services ? wiki-recap;
   required = [
     "bin/agent-wiki"
     "bin/claude-wiki"
@@ -56,17 +56,11 @@ let
   # Linked into ~/.claude only.
   claudeFiles = {
     # User-level rules rather than CLAUDE.md, which stays editable (/memory).
-    "rules/agent-wiki.md" = rules;
     "rules/nix.md" = ./rules/nix.md;
     "rules/rust.md" = ./rules/rust.md;
-    # One directory only: a second name for the same skill would list it twice; its
-    # description keeps "claude-wiki" as a trigger phrase.
-    "skills/agent-wiki" = skill;
     # Not installed for now: implementation is delegated to Codex workers through Orca
     # instead. The source stays in ./skills/codex-implement; uncomment to bring it back.
     # "skills/codex-implement" = ./skills/codex-implement;
-    # A plugin folder under skills/ loads as a mod (function hooks) in every session.
-    "skills/wiki-mod" = ./wiki-mod;
   };
   codexScripts = ".claude/skills/codex-implement/scripts";
 
@@ -82,13 +76,6 @@ let
     # passthrough, which tmux.nix allows.
     preferredNotifChannel = "iterm2_with_bell";
     permissions.allow = [
-      "Bash(agent-wiki *)"
-      "Bash(claude-wiki *)"
-      "Read(/${legacyWikiDir}/**)"
-      "Edit(/${legacyWikiDir}/**)"
-      # a leading `//` marks an absolute path in permission rules
-      "Read(/${wikiDir}/**)"
-      "Edit(/${wikiDir}/**)"
       # codex-implement detaches its runner, follows it with codex-watch.sh from a watcher
       # subagent's Bash calls, and stops it with codex-stop.sh. Whether `~` is expanded
       # before matching is undocumented, so allow both spellings.
@@ -105,6 +92,18 @@ let
     ];
 
   };
+  wikiSettings = settings // {
+    permissions.allow = settings.permissions.allow ++ [
+      "Bash(agent-wiki *)"
+      "Bash(claude-wiki *)"
+      "Read(/${legacyWikiDir}/**)"
+      "Edit(/${legacyWikiDir}/**)"
+      # a leading `//` marks an absolute path in permission rules
+      "Read(/${wikiDir}/**)"
+      "Edit(/${wikiDir}/**)"
+    ];
+  };
+  json = pkgs.formats.json { };
 in
 {
   home = {
@@ -112,40 +111,68 @@ in
     file =
       lib.mapAttrs' (path: source: lib.nameValuePair ".claude/${path}" { inherit source; }) claudeFiles
       // {
-        ".agents/skills/agent-wiki".source = skill;
-        ".gemini/config/skills/agent-wiki".source = skill;
+        # Stage the plugin outside Claude's auto-loaded skills until the CLI exists.
+        ".config/claude-code/wiki-mod".source = ./wiki-mod;
       };
 
     activation = {
       agentWikiProfile = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
-        for file in ${lib.escapeShellArgs required}; do
-          if [ ! -x "${profile}/$file" ]; then
-            echo "Install the agent-wiki profile first: missing ${profile}/$file" >&2
-            exit 1
-          fi
-        done
-        for file in skills/agent-wiki/SKILL.md rules/agent-wiki.md claude-hooks.json codex-hooks/merge.py antigravity-hooks/merge.py; do
-          if [ ! -r "${resources}/$file" ]; then
-            echo "Incomplete agent-wiki profile: missing $file" >&2
-            exit 1
-          fi
-        done
+        if ${lib.boolToString (!needsProfile)} && [[ ! -e "${profile}" && ! -L "${profile}" ]]; then
+          echo "Skipping wiki setup. Run agent-wiki-update in fish, then nh os switch."
+          wikiReady=false
+          wikiArgs=(--slurpfile static ${json.generate "claude-settings.json" settings} --argjson skipWiki true)
+        else
+          for file in ${lib.escapeShellArgs required}; do
+            if [ ! -x "${profile}/$file" ]; then
+              echo "Install the agent-wiki profile first: missing ${profile}/$file" >&2
+              exit 1
+            fi
+          done
+          for file in skills/agent-wiki/SKILL.md rules/agent-wiki.md claude-hooks.json codex-hooks/merge.py antigravity-hooks/merge.py; do
+            if [ ! -r "${resources}/$file" ]; then
+              echo "Incomplete agent-wiki profile: missing $file" >&2
+              exit 1
+            fi
+          done
+          wikiReady=true
+          wikiArgs=(--slurpfile static ${json.generate "claude-wiki-settings.json" wikiSettings}
+                    --slurpfile wikiHooks "${resources}/claude-hooks.json" --arg wikiBin "${profile}/bin/agent-wiki")
+        fi
+      '';
+      agentWikiLinks = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        if "$wikiReady"; then
+          linkWikiFile() {
+            if [[ ! -e "$2" && ! -L "$2" ]]; then
+              run mkdir -p "$(dirname "$2")"
+              run ln -sT "$1" "$2"
+            fi
+          }
+          linkWikiFile "${resources}/rules/agent-wiki.md" "$HOME/.claude/rules/agent-wiki.md"
+          for dir in .claude .agents .gemini/config; do
+            linkWikiFile "${resources}/skills/agent-wiki" "$HOME/$dir/skills/agent-wiki"
+          done
+          linkWikiFile "$HOME/.config/claude-code/wiki-mod" "$HOME/.claude/skills/wiki-mod"
+        fi
       '';
       # Antigravity owns this mutable file. Replace only our named hook entry.
       antigravityWikiHooks = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-        run ${lib.getExe pkgs.python3} "${resources}/antigravity-hooks/merge.py" \
-          --wiki "${profile}/bin/agent-wiki" \
-          ${lib.escapeShellArg "${homeDir}/.gemini/config/hooks.json"}
+        if "$wikiReady"; then
+          run ${lib.getExe pkgs.python3} "${resources}/antigravity-hooks/merge.py" \
+            --wiki "${profile}/bin/agent-wiki" \
+            ${lib.escapeShellArg "${homeDir}/.gemini/config/hooks.json"}
+        fi
       '';
 
       # Old symlinks keep in-flight sessions and curator git worktrees usable.
       # Profile upgrades alone do not restart services.
       agentWikiMigration = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
-        run ${lib.getExe pkgs.python3} ${./migrate-wiki.py} --mv ${lib.getExe' pkgs.coreutils "mv"} \
-          ${lib.escapeShellArg config.xdg.dataHome} \
-          ${lib.escapeShellArg config.xdg.stateHome} \
-          ${lib.escapeShellArg config.xdg.cacheHome} \
-          "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        if "$wikiReady"; then
+          run ${lib.getExe pkgs.python3} ${./migrate-wiki.py} --mv ${lib.getExe' pkgs.coreutils "mv"} \
+            ${lib.escapeShellArg config.xdg.dataHome} \
+            ${lib.escapeShellArg config.xdg.stateHome} \
+            ${lib.escapeShellArg config.xdg.cacheHome} \
+            "''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        fi
       '';
 
       # Same approach as programs.zed-editor's mutableUserSettings, except that arrays
@@ -168,9 +195,7 @@ in
           if [ ! -e "$input" ]; then input=/dev/null; fi
           before="$(sha256sum "$input")"
           if ${lib.getExe pkgs.jq} -s 'if length == 0 then {} elif length == 1 and (.[0] | type) == "object" then .[0] else error("expected one settings object") end' "$input" |
-            ${lib.getExe pkgs.jq} --slurpfile static ${
-              (pkgs.formats.json { }).generate "claude-code-settings.json" settings
-            } --slurpfile wikiHooks "${resources}/claude-hooks.json" --arg wikiBin "${profile}/bin/agent-wiki" -f ${settingsMerge} > "$tmp" &&
+            ${lib.getExe pkgs.jq} "''${wikiArgs[@]}" -f ${settingsMerge} > "$tmp" &&
             [ -s "$tmp" ] && ${lib.getExe pkgs.jq} -e 'type == "object"' "$tmp" > /dev/null &&
             [ ! -L "$settings" ] && { [ "$input" != /dev/null ] || [ ! -e "$settings" ]; } && [ "$before" = "$(sha256sum "$input")" ]; then
             chmod 600 "$tmp"
@@ -211,11 +236,15 @@ in
         done
         # Orca and Codex own these mutable files. Merge only marked wiki hooks and
         # their trust state; preserve foreign array positions and AGENTS.md content.
-        run ${lib.getExe codexHookPython} "${resources}/codex-hooks/merge.py" \
-          --codex ${lib.getExe multiverse.instance.tip.codex} \
-          --wiki "${profile}/bin/agent-wiki" \
-          --rules "${resources}/rules/agent-wiki.md" \
-          ${lib.escapeShellArgs (map (dir: "${homeDir}/${dir}") codexConfigDirs)}
+        if "$wikiReady"; then
+          # The Codex merger skips homes that do not exist yet.
+          run mkdir -p "$HOME/.codex"
+          run ${lib.getExe codexHookPython} "${resources}/codex-hooks/merge.py" \
+            --codex ${lib.getExe multiverse.instance.tip.codex} \
+            --wiki "${profile}/bin/agent-wiki" \
+            --rules "${resources}/rules/agent-wiki.md" \
+            ${lib.escapeShellArgs (map (dir: "${homeDir}/${dir}") codexConfigDirs)}
+        fi
       '';
     };
   };

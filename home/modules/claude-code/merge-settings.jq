@@ -32,4 +32,5 @@ def merge($b):
   .hooks = ($ARGS.named.wikiHooks[0] | map_values(map(.hooks |= map(
     .command |= sub("^agent-wiki "; (($ARGS.named.wikiBin | @sh) + " "))))))
 else . end) as $desired
-| remove_owned_hooks | merge($desired)
+| if $ARGS.named.skipWiki then . else remove_owned_hooks end
+| merge($desired)
