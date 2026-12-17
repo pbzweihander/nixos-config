@@ -16,13 +16,12 @@ class MigrationTests(unittest.TestCase):
     def test_missing_profile_merges_general_settings_without_touching_hooks(self):
         original = {"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": "echo keep"},
-            {"type": "command", "command": "agent-wiki record"},
         ]}]}}
         with tempfile.TemporaryDirectory() as tmp:
             static = Path(tmp) / "static"
             static.write_text('{"cleanupPeriodDays":3650}')
             result = json.loads(subprocess.check_output([
-                "jq", "--slurpfile", "static", str(static), "--argjson", "skipWiki", "true",
+                "jq", "--slurpfile", "static", str(static),
                 "-f", str(ROOT / "merge-settings.jq")], input=json.dumps(original), text=True))
             self.assertEqual(result, {**original, "cleanupPeriodDays": 3650})
 

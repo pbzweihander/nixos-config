@@ -111,7 +111,11 @@ in
     file =
       lib.mapAttrs' (path: source: lib.nameValuePair ".claude/${path}" { inherit source; }) claudeFiles
       // {
-        # Stage the plugin outside Claude's auto-loaded skills until the CLI exists.
+        # Stage wiki files outside auto-loaded paths until the CLI exists.
+        ".config/claude-code/skill".source =
+          config.lib.file.mkOutOfStoreSymlink "${resources}/skills/agent-wiki";
+        ".config/claude-code/rules".source =
+          config.lib.file.mkOutOfStoreSymlink "${resources}/rules/agent-wiki.md";
         ".config/claude-code/wiki-mod".source = ./wiki-mod;
       };
 
@@ -120,7 +124,7 @@ in
         if ${lib.boolToString (!needsProfile)} && [[ ! -e "${profile}" && ! -L "${profile}" ]]; then
           echo "Skipping wiki setup. Run agent-wiki-update in fish, then nh os switch."
           wikiReady=false
-          wikiArgs=(--slurpfile static ${json.generate "claude-settings.json" settings} --argjson skipWiki true)
+          wikiArgs=(--slurpfile static ${json.generate "claude-settings.json" settings})
         else
           for file in ${lib.escapeShellArgs required}; do
             if [ ! -x "${profile}/$file" ]; then
@@ -141,17 +145,21 @@ in
       '';
       agentWikiLinks = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
         if "$wikiReady"; then
+          # Older generations recognize only home-manager-files links during rollback.
+          wikiFiles="$(readlink -e "$newGenPath/home-files")/.config/claude-code"
           linkWikiFile() {
-            if [[ ! -e "$2" && ! -L "$2" ]]; then
+            if [[ ! -e "$2" && ! -L "$2" ]] || [[ "$(readlink "$2")" == "${builtins.storeDir}"/*-home-manager-files/* ]]; then
               run mkdir -p "$(dirname "$2")"
-              run ln -sT "$1" "$2"
+              run ln -sfnT "$wikiFiles/$1" "$2"
+            else
+              warnEcho "Keeping existing wiki path: $2"
             fi
           }
-          linkWikiFile "${resources}/rules/agent-wiki.md" "$HOME/.claude/rules/agent-wiki.md"
+          linkWikiFile rules "$HOME/.claude/rules/agent-wiki.md"
           for dir in .claude .agents .gemini/config; do
-            linkWikiFile "${resources}/skills/agent-wiki" "$HOME/$dir/skills/agent-wiki"
+            linkWikiFile skill "$HOME/$dir/skills/agent-wiki"
           done
-          linkWikiFile "$HOME/.config/claude-code/wiki-mod" "$HOME/.claude/skills/wiki-mod"
+          linkWikiFile wiki-mod "$HOME/.claude/skills/wiki-mod"
         fi
       '';
       # Antigravity owns this mutable file. Replace only our named hook entry.
