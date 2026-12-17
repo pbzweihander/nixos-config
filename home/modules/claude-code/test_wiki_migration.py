@@ -18,20 +18,22 @@ class MigrationTests(unittest.TestCase):
             root = Path(tmp)
             static, hooks = root / "static", root / "hooks"
             static.write_text("{}")
-            owned = {"type": "command", "command": "agent-wiki context --hook"}
-            foreign = {"type": "command", "command": "echo agent-wiki context --hook"}
-            hooks.write_text(json.dumps({"SessionStart": [{"hooks": [owned]}]}))
             def merge(settings):
                 return json.loads(subprocess.check_output([
                     "jq", "--slurpfile", "static", str(static), "--slurpfile", "wikiHooks",
                     str(hooks), "--arg", "wikiBin", "/profile path/bin/agent-wiki",
                     "-f", str(ROOT / "merge-settings.jq")], input=json.dumps(settings), text=True))
-            result = merge({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}})
-            self.assertEqual(merge(result), result)
-            groups = result["hooks"]["SessionStart"]
-            self.assertEqual(groups[0]["hooks"], [foreign])
-            self.assertEqual(groups[1]["hooks"][0]["command"], "'/profile path/bin/agent-wiki' context --hook")
-            self.assertEqual(len(groups), 2)
+            for args in ("record", "remind --hook", "recall --hook", "remind --event", "context --hook"):
+                with self.subTest(args=args):
+                    owned = {"type": "command", "command": "agent-wiki " + args}
+                    foreign = {"type": "command", "command": "echo agent-wiki " + args}
+                    hooks.write_text(json.dumps({"SessionStart": [{"hooks": [owned]}]}))
+                    result = merge({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}})
+                    self.assertEqual(merge(result), result)
+                    groups = result["hooks"]["SessionStart"]
+                    self.assertEqual(groups[0]["hooks"], [foreign])
+                    self.assertEqual(groups[1]["hooks"][0]["command"], "'/profile path/bin/agent-wiki' " + args)
+                    self.assertEqual(len(groups), 2)
 
     def test_old_only_already_migrated_and_conflicting_directories(self):
         for location in (".local/share", ".local/state", ".cache", "runtime"):

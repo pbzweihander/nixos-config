@@ -15,8 +15,17 @@ let
     "bin/claude-wiki"
     "bin/wiki-recap"
   ]
-  ++ lib.optional (config.systemd.user.services ? wiki-embed) "bin/wiki-embed"
+  ++ lib.optionals (config.systemd.user.services ? wiki-embed) [
+    "bin/wiki-embed"
+    "bin/wiki-embed-client"
+  ]
   ++ lib.optional (config.systemd.user.services ? wiki-curator) "bin/wiki-curator";
+  profileLinks = pkgs.runCommand "agent-wiki-profile-links" { } ''
+    mkdir -p "$out/bin"
+    for file in ${lib.escapeShellArgs required}; do
+      ln -s "${profile}/$file" "$out/$file"
+    done
+  '';
   # Claude Code skips the idle notification when the user typed anything since the
   # turn ended, so a short wait stays quiet while they are at the terminal.
   idleNotifThresholdMs = 10000;
@@ -99,7 +108,7 @@ let
 in
 {
   home = {
-    sessionPath = [ "${profile}/bin" ];
+    packages = [ profileLinks ];
     file =
       lib.mapAttrs' (path: source: lib.nameValuePair ".claude/${path}" { inherit source; }) claudeFiles
       // {
