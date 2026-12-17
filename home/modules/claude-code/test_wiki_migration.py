@@ -35,6 +35,48 @@ class MigrationTests(unittest.TestCase):
                     self.assertEqual(groups[1]["hooks"][0]["command"], "'/profile path/bin/agent-wiki' " + args)
                     self.assertEqual(len(groups), 2)
 
+    def test_profile_hook_upgrade_and_removal(self):
+        wiki = "/profile path/bin/agent-wiki"
+        quoted = f"'{wiki}'"
+        commands = ["record", "context --hook", "remind --hook", "recall --hook", "remind --event"]
+
+        def group(binary, args, timeout, matcher):
+            return {"matcher": matcher, "hooks": [
+                {"type": "command", "command": f"{binary} {args}", "timeout": timeout}
+                for args in commands
+            ]}
+
+        foreign = [{"type": "command", "command": command} for command in (
+            "echo agent-wiki context --hook", "'/other/bin/agent-wiki' record",
+            f"{quoted} remind --hook --custom", f"{quoted} search example",
+        )] + [{"type": "prompt", "command": f"{quoted} record"}]
+        original = {"hooks": {"PostToolUse": [{"hooks": foreign}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            static, hooks = Path(tmp) / "static", Path(tmp) / "hooks"
+            static.write_text("{}")
+
+            def merge(settings, desired):
+                hooks.write_text(json.dumps(desired))
+                return json.loads(subprocess.check_output([
+                    "jq", "--slurpfile", "static", str(static), "--slurpfile", "wikiHooks",
+                    str(hooks), "--arg", "wikiBin", wiki, "-f", str(ROOT / "merge-settings.jq")
+                ], input=json.dumps(settings), text=True))
+
+            old = group("agent-wiki", commands, 5, "Bash")
+            first = merge(original, {"PostToolUse": [old], "SessionEnd": [old]})
+            self.assertEqual(first["hooks"]["SessionEnd"], [group(quoted, commands, 5, "Bash")])
+            desired = {"PostToolUse": [group("agent-wiki", commands, 9, "Write")]}
+            updated = merge(first, desired)
+            self.assertEqual(updated["hooks"]["PostToolUse"],
+                             [{"hooks": foreign}, group(quoted, commands, 9, "Write")])
+            self.assertFalse(updated["hooks"].get("SessionEnd"))
+            self.assertEqual(merge(updated, desired), updated)
+            changed = {"PostToolUse": [group("agent-wiki", ["record --new"], 9, "Write")]}
+            replaced = merge(updated, changed)
+            self.assertEqual(replaced["hooks"]["PostToolUse"],
+                             [{"hooks": foreign}, group(quoted, ["record --new"], 9, "Write")])
+            self.assertEqual(merge(replaced, changed), replaced)
+
     def test_old_only_already_migrated_and_conflicting_directories(self):
         for location in (".local/share", ".local/state", ".cache", "runtime"):
             with self.subTest(location=location), tempfile.TemporaryDirectory() as home:
