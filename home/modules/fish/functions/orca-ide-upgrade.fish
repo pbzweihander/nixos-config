@@ -1,6 +1,38 @@
 function orca-ide-upgrade --description "Upgrade Orca and refresh its desktop cache"
     command nix run github:pbzweihander/orca-ide-nix#update
-    set -l result $status
-    echo "Restart both the Orca GUI and daemon to use the installed version."
-    return $result
+    or return $status
+    # Electron also runs the CLI. Inspect argv only for Orca executables.
+    command python3 -I -c '
+import os, sys
+from pathlib import Path
+proc = Path("/proc")
+(proc / "self/exe").readlink()
+unknown = False
+for pid in proc.iterdir():
+    try:
+        if not pid.name.isdigit() or pid.stat().st_uid != os.geteuid():
+            continue
+        exe = (pid / "exe").readlink().name.removesuffix(" (deleted)")
+        if exe not in ("orca-ide", "orca-runtime"):
+            continue
+        args = (pid / "cmdline").read_bytes().split(b"\0")[1:]
+        if args[:2] != [b"--orca-internal-child", b"daemon-entry"]:
+            if exe == "orca-runtime" or any(a.startswith(b"--type=") for a in args):
+                continue
+            entry = next((a for a in args if not a.startswith(b"-")), b"")
+            if b"/app.asar.unpacked/" in entry and not entry.endswith(b"/daemon-entry.js"):
+                continue
+        print("경고: Orca IDE가 실행 중입니다. GUI와 데몬을 모두 완전히 종료한 뒤 다시 시작하세요.")
+        break
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    except OSError:
+        unknown = True
+else:
+    if unknown:
+        sys.exit(1)
+    print("실행 중인 Orca IDE가 없습니다.")
+' 2>/dev/null
+    or echo "Orca IDE 실행 상태를 확인하지 못했습니다." >&2
+    return 0
 end
